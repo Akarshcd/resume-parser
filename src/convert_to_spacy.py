@@ -1,86 +1,113 @@
 """
 Convert Label Studio annotations to spaCy training format
 """
+
 import json
 import random
 from pathlib import Path
+import spacy
+from spacy.tokens import DocBin
+from spacy.util import filter_spans
 
-LABEL_STUDIO_EXPORT = "data/label_studio_export.json"
+
+# ===== PATHS =====
+LABEL_STUDIO_EXPORT = "data/annotated/resume_annotations_60.json"
 TRAIN_DATA_OUTPUT = "data/training/train.spacy"
 DEV_DATA_OUTPUT = "data/training/dev.spacy"
 
-def convert_label_studio_to_spacy(input_file, train_output, dev_output, split_ratio=0.8):
-    """
-    Convert Label Studio JSON export to spaCy binary format
 
-    Args:
-        input_file: Path to Label Studio export JSON
-        train_output: Path to save training data
-        dev_output: Path to save dev/validation data
-        split_ratio: Train/dev split ratio (default 80/20)
-    """
-    import spacy
-    from spacy.tokens import DocBin
-
-    # Load blank spaCy model
+def convert_label_studio_to_spacy(
+    input_file,
+    train_output,
+    dev_output,
+    split_ratio=0.8
+):
+    # Create blank spaCy pipeline
     nlp = spacy.blank("en")
 
-    # Load Label Studio annotations
-    with open(input_file, 'r', encoding='utf-8') as f:
+    # Load Label Studio export
+    with open(input_file, "r", encoding="utf-8") as f:
         data = json.load(f)
 
     train_docs = []
     dev_docs = []
 
-    print(f"📥 Processing {len(data)} annotated documents...")
+    print(f"📥 Total resumes in JSON: {len(data)}")
 
-    for item in data:
-        # Extract text and annotations
-        text = item['data']['text']
-
-        # Skip if no annotations
-        if 'annotations' not in item or len(item['annotations']) == 0:
+    for idx, item in enumerate(data, start=1):
+        text = item.get("data", {}).get("text", "")
+        if not text:
             continue
 
-        annotations = item['annotations'][0]['result']
+        # Collect ALL annotations
+        annotations = []
+        for ann in item.get("annotations", []):
+            annotations.extend(ann.get("result", []))
 
-        # Create spaCy Doc
+        if not annotations:
+            continue
+
         doc = nlp.make_doc(text)
-        entities = []
+        spans = []
 
-        for annotation in annotations:
-            if annotation['type'] == 'labels':
-                start = annotation['value']['start']
-                end = annotation['value']['end']
-                label = annotation['value']['labels'][0]
+        for a in annotations:
+            if a.get("type") != "labels":
+                continue
 
-                # Create entity span
-                span = doc.char_span(start, end, label=label, alignment_mode='expand')
-                if span is not None:
-                    entities.append(span)
+            value = a.get("value", {})
+            start = value.get("start")
+            end = value.get("end")
+            labels = value.get("labels")
 
-        # Add entities to doc
-        doc.ents = entities
+            if start is None or end is None or not labels:
+                continue
 
-        # Split train/dev
+            # 🔧 FIX: Trim leading & trailing whitespace
+            while start < end and text[start].isspace():
+                start += 1
+
+            while end > start and text[end - 1].isspace():
+                end -= 1
+
+            if start >= end:
+                continue
+
+            span = doc.char_span(
+                start,
+                end,
+                label=labels[0],
+                alignment_mode="expand"
+            )
+
+            if span:
+                spans.append(span)
+
+        if not spans:
+            continue
+
+        # ✅ Remove overlapping entities
+        filtered_spans = filter_spans(spans)
+        if not filtered_spans:
+            continue
+
+        doc.ents = filtered_spans
+
+        # 🔀 Train / Dev split
         if random.random() < split_ratio:
             train_docs.append(doc)
         else:
             dev_docs.append(doc)
 
-    # Save as spaCy binary format
-    train_db = DocBin(docs=train_docs)
-    dev_db = DocBin(docs=dev_docs)
-
+    # Save spaCy binaries
     Path(train_output).parent.mkdir(parents=True, exist_ok=True)
-    train_db.to_disk(train_output)
-    dev_db.to_disk(dev_output)
 
-    print(f"✅ Conversion complete!")
-    print(f"   Training samples: {len(train_docs)}")
-    print(f"   Dev samples: {len(dev_docs)}")
-    print(f"   📁 Train: {train_output}")
-    print(f"   📁 Dev: {dev_output}")
+    DocBin(docs=train_docs).to_disk(train_output)
+    DocBin(docs=dev_docs).to_disk(dev_output)
+
+    print("✅ Conversion complete")
+    print(f"🟢 Train docs: {len(train_docs)}")
+    print(f"🔵 Dev docs: {len(dev_docs)}")
+
 
 if __name__ == "__main__":
     convert_label_studio_to_spacy(

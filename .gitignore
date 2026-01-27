@@ -88,3 +88,6 @@ htmlcov/
 
 # Documentation builds
 docs/_build/
+
+# Trained spaCy model (deployment artifact)
+output/
